@@ -282,18 +282,19 @@ const entryRange = (range: ListRange | undefined): ListOptions => {
 
 /**
  * The class of a view or projection generation. A rebuilt consumer is a new
- * class (`DepositsViewV1`): it exists only in the code that rebuilds it, so
- * none of its objects can start on older code during a rollout, and the
- * previous generation's are left as they were (a shadow rebuild).
+ * class (`DepositsViewV1`): it exists only in the code that rebuilds it, so an
+ * object of it that starts on older code during a rollout answers that it
+ * isn't in that code, and the previous generation's are left as they were (a
+ * shadow rebuild).
  */
 export const consumerClass = (kind: "view" | "projection", name: string, generation: number) =>
   `${name}${kind === "view" ? "View" : "Projection"}${generation > 0 ? `V${generation}` : ""}`;
 
 /**
  * The class of a consumer generation's run: its root, relays and scanners. A
- * class of its own, new with the deploy like the keys' class, so none of them
- * can start on older code; and apart from the keys, so a burst of keys that
- * runs an isolate out of memory doesn't reset the run that drives them.
+ * class of its own, new with the deploy like the keys' class; and apart from
+ * the keys, so a burst of keys that runs an isolate out of memory doesn't
+ * reset the run that drives them.
  */
 export const runClass = (keys: string) => `${keys}Run`;
 
@@ -1027,8 +1028,9 @@ const relayName = (target: string, name: string) => `~relay/${target}/${name}`;
 /**
  * A consumer object's run methods. Every part of a consumer's run (its root,
  * relays and scanners) is an object of the consumer's own class: a class the
- * deploy adds exists only in the deployed code, so none of them can start on
- * older code during a rollout. The root (`RUN_ROOT`) drives the run's passes
+ * deploy adds exists only in the deployed code, so an object of it that
+ * starts on older code during a rollout only answers that it isn't in that
+ * code. The root (`RUN_ROOT`) drives the run's passes
  * from its alarm (see `Backfill.makeRun`), so whoever starts it (the deploy's
  * Workflow, or the first call after a local redeploy) only asks how far it
  * has got.

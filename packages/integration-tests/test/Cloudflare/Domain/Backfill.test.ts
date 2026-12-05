@@ -122,8 +122,8 @@ const stillRunning = (deploy: Effect.Effect<unknown, unknown, never>) =>
     Effect.map((failure) => /BackfillStillRunning|still running/.test(failure)),
   );
 
-/** The latest completed instance of the Worker's backfill Workflow. */
-const lastWait = (workerName: string) =>
+/** The instances of the Worker's backfill Workflow, newest first. */
+const waitsOf = (workerName: string, status?: "complete") =>
   Effect.gen(function* () {
     const { accountId } = yield* yield* CloudflareEnvironment;
     const all = yield* workflows.listWorkflows.items({ accountId }).pipe(Stream.runCollect);
@@ -133,15 +133,22 @@ const lastWait = (workerName: string) =>
     );
     expect(workflow).toBeDefined();
     const instances = yield* workflows.listInstances
-      .items({ accountId, workflowName: workflow!.name, status: "complete" })
+      .items({ accountId, workflowName: workflow!.name, ...(status ? { status } : {}) })
       .pipe(Stream.runCollect);
-    const latest = [...instances].sort((a, b) => b.createdOn.localeCompare(a.createdOn))[0];
-    expect(latest).toBeDefined();
-    return yield* workflows.getInstance({
+    return {
       accountId,
       workflowName: workflow!.name,
-      instanceId: latest!.id,
-    });
+      instances: [...instances].sort((a, b) => b.createdOn.localeCompare(a.createdOn)),
+    };
+  });
+
+/** The latest completed instance of the Worker's backfill Workflow. */
+const lastWait = (workerName: string) =>
+  Effect.gen(function* () {
+    const { accountId, workflowName, instances } = yield* waitsOf(workerName, "complete");
+    const latest = instances[0];
+    expect(latest).toBeDefined();
+    return yield* workflows.getInstance({ accountId, workflowName, instanceId: latest!.id });
   });
 
 const { test } = Test.make({
@@ -168,6 +175,9 @@ describe.sequential(
           expect(run?.phase).toBe("complete");
           expect(run?.done).toBe(run?.subtrees);
           expect(run?.instances).toBeGreaterThanOrEqual(ACCOUNTS);
+          // The view's run root starts on the code before the deploy: the wait
+          // reaches it once it has moved, rather than failing and starting over.
+          expect((yield* waitsOf(workerName)).instances).toHaveLength(1);
 
           // The same model again: nothing to backfill, nothing to wait for.
           const plan = yield* stack.plan(

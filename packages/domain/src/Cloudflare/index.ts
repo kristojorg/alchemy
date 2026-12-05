@@ -30,6 +30,7 @@ import {
 import { hostedBy } from "alchemy/CapabilityGraph";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import { makeDurableObjectEngine, provideCallbacks } from "alchemy/Workers/DurableObjectEngine";
+import { callOnce } from "alchemy/Workers/ObjectHost";
 import { StorageName } from "alchemy/Workflows";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -39,6 +40,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import { WorkflowEngine } from "effect/workflow";
 import * as Backfill from "../Backfill.ts";
 import {
@@ -55,7 +57,7 @@ import {
   ObjectState,
   RUN_ROOT,
   runClass,
-  unwrapDefects,
+  TRANSIT_RETRY,
 } from "../DurableObjects.ts";
 import { type Platform, type Subscription } from "../Platform.ts";
 import { Backfill as BackfillRun } from "./Backfill.ts";
@@ -126,6 +128,32 @@ const reachable = <A>(effect: Effect.Effect<A>) =>
   effect.pipe(
     Effect.catchCause((cause) => Effect.fail(new Unreachable({ message: Cause.pretty(cause) }))),
   );
+
+/** What a model's object answers when it runs code from before the deploy that added its route. */
+const ON_OLDER_CODE = /isn't in the code this runs yet/;
+
+/**
+ * Call a run's root. A call that failed in transit is tried again at once; one
+ * the root answered from older code is tried again after it sat idle: the
+ * deploy starts the run while its Worker is still uploading, so the root can
+ * start on the code before it, and Cloudflare moves an object to new code only
+ * once it is idle. Calls at the transit pace (every 2 seconds) kept a root on
+ * the older code for about 5 minutes.
+ */
+const callRunRoot = <A>(call: Effect.Effect<unknown, unknown>): Effect.Effect<A> =>
+  callOnce<A>(
+    call.pipe(
+      Effect.catchDefect((defect) => Effect.fail(defect)),
+      Effect.retry({ ...TRANSIT_RETRY, while: (error) => !ON_OLDER_CODE.test(String(error)) }),
+      Effect.retry({
+        while: (error) => ON_OLDER_CODE.test(String(error)),
+        // Past the ~10s idle that moves an object to new code (`STALE_IDLE_MS` in `Router.ts`).
+        schedule: Schedule.spaced("15 seconds"),
+        times: 8,
+      }),
+    ),
+  );
+
 const REACH_RETRIES = { limit: 3, delay: "1 second", backoff: "constant" } as const;
 
 /**
@@ -467,7 +495,7 @@ const cloudflareHost = (
                         `begin-${target}`,
                         reachable(
                           Effect.flatMap(root(target), (stub) =>
-                            unwrapDefects<Backfill.Begin>(stub.bfRunBegin(target, plans[target]!)),
+                            callRunRoot<Backfill.Begin>(stub.bfRunBegin(target, plans[target]!)),
                           ),
                         ),
                         { retries: REACH_RETRIES },
@@ -489,7 +517,7 @@ const cloudflareHost = (
                         reachable(
                           Effect.forEach(targets, (target) =>
                             Effect.flatMap(root(target), (stub) =>
-                              unwrapDefects<Backfill.Progress>(stub.bfRunProgress(target)),
+                              callRunRoot<Backfill.Progress>(stub.bfRunProgress(target)),
                             ),
                           ),
                         ),
